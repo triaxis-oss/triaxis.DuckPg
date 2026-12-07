@@ -61,17 +61,24 @@ nothing and is left alone — DuckDB's error is better than a cast nobody can ju
 | `DATEFROMPARTS`, `TIMEFROMPARTS`, `DATETIMEFROMPARTS` and the rest of the family | `make_date`, `make_time`, `make_timestamp`, with the fraction of a second folded into the seconds |
 | `CONVERT(varchar, d, 120)` and the other styles | the date format the style names, applied in .NET |
 | `pwdencrypt`, `pwdcompare` | SQL Server's own hash: version, salt, SHA-512 over UTF-16 |
+| `OBJECT_ID('dbo.orders')`, `OBJECT_ID(@name, 'U')` | the id of the table, view or function the lake publishes under that name, or null |
 
-The last two are answered in .NET rather than rewritten into DuckDB expressions, because their
-meaning is .NET's: the styles are the date formats `DateTime.ToString` already knows, and the hash is
-SHA-512 over UTF-16 text the way SQL Server writes it — so a hash your real database wrote verifies
-here, and one written here verifies there. They are registered on the database at startup, so both
-front doors find them, and they are not for a view, since these are a managed call per row.
+`CONVERT` styles and the password hashes are answered in .NET rather than rewritten into DuckDB
+expressions, because their meaning is .NET's: the styles are the date formats `DateTime.ToString`
+already knows, and the hash is SHA-512 over UTF-16 text the way SQL Server writes it — so a hash
+your real database wrote verifies here, and one written here verifies there. They are registered on
+the database at startup, so both front doors find them, and they are not for a view, since these are
+a managed call per row.
 
 `DATETIME2FROMPARTS` and `TIMEFROMPARTS` take a precision of up to 7, and DuckDB counts a timestamp
 in microseconds — so a hundred nanoseconds is the one digit that does not survive. And
 `DATETIMEOFFSETFROMPARTS` builds the instant its offset names rather than a value carrying that
 offset, because `datetimeoffset` is a `TIMESTAMPTZ` here and a `TIMESTAMPTZ` is the instant.
+
+`OBJECT_ID` answers from the lake's own catalog, while the statement runs, since the name is most
+often a parameter. A table is `U`, a view `V` and a declared function `FN`, and any schema in the name
+is the lake's, as everywhere else. The id is the object's position in name order, so it is the same
+on every run of the same catalog and means nothing past that; a `#temp` table has none.
 
 A declared scalar function from a dacpac is published as a macro and resolves at its call site the
 same way; see [the schema, from a dacpac](schema.md).

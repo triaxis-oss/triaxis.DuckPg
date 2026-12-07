@@ -213,6 +213,8 @@ internal sealed class Catalog(Config config, WriteLayer write, DacpacSchema sche
         // by attribute number and nothing has one until it exists.
         Constraints(conn);
 
+        objects = Objects();
+
         Empty();
 
         // DuckDB writes table data uncompressed and compresses it at a checkpoint, which no WAL
@@ -467,6 +469,13 @@ internal sealed class Catalog(Config config, WriteLayer write, DacpacSchema sche
             "SELECT function_name FROM duckdb_functions() WHERE database_name = current_database() " +
             "AND schema_name = " + SqlText.Literal(config.Schema) + " AND function_type = 'macro'"))
             macros.Add(name);
+
+        // A baked table is a table, so what the copy holds as a view is a declared one.
+        views.Clear();
+        foreach (var name in Query(conn,
+            "SELECT view_name FROM duckdb_views() WHERE database_name = current_database() " +
+            "AND schema_name = " + SqlText.Literal(config.Schema)))
+            views.Add(name);
     }
 
     /// Tables rather than views: a declared view the bake published is served by the copy as it is,
@@ -755,11 +764,39 @@ internal sealed class Catalog(Config config, WriteLayer write, DacpacSchema sche
         }
     }
 
+    /// Each published table, view and function by name, with the type SQL Server would give it. Ids
+    /// are positions in name order, so the same catalog numbers the same way on every run.
+    IReadOnlyDictionary<string, (string Type, int Id)> objects = new Dictionary<string, (string, int)>();
+
+    /// The id of what the name resolves to here, or null where nothing does or it is not of the
+    /// `type` asked for -- an empty one being any, since a null argument would make the answer null.
+    public int? ObjectId(string name, string type)
+    {
+        type = type.Trim();
+        return objects.TryGetValue(SqlText.LastPart(name), out var found)
+               && (type.Length == 0 || type.Equals(found.Type, StringComparison.OrdinalIgnoreCase))
+            ? found.Id
+            : null;
+    }
+
+    Dictionary<string, (string Type, int Id)> Objects() =>
+        Tables.Keys.Select(name => (Name: name, Type: "U"))
+            .Concat(views.Select(name => (Name: name, Type: "V")))
+            .Concat(macros.Select(name => (Name: name, Type: "FN")))
+            // A layer may carry a table under a declared function's name, and the files win.
+            .DistinctBy(o => o.Name, StringComparer.OrdinalIgnoreCase)
+            .OrderBy(o => o.Name, StringComparer.OrdinalIgnoreCase)
+            .Select((o, i) => (o.Name, Found: (o.Type, Id: i + 1)))
+            .ToDictionary(o => o.Name, o => o.Found, StringComparer.OrdinalIgnoreCase);
+
     /// The declared scalar functions that were actually published as macros. A call to one of these
     /// is resolved onto the lake; a call to anything else is left as it was written.
     readonly HashSet<string> macros = new(StringComparer.OrdinalIgnoreCase);
 
     public IReadOnlySet<string> Functions => macros;
+
+    /// The declared views that were actually published.
+    readonly HashSet<string> views = new(StringComparer.OrdinalIgnoreCase);
 
     /// Every reference this lake actually holds, with the action already resolved to one it can
     /// perform. What a bake writes down, since a database carries a lake's tables and DuckDB has
@@ -1002,6 +1039,7 @@ internal sealed class Catalog(Config config, WriteLayer write, DacpacSchema sche
     /// than it succeeds, and retrying every refused view each round paid it again per round.
     void Declared(DuckDBConnection conn)
     {
+        views.Clear();
         var declared = new HashSet<string>(schema.Functions.Select(f => f.Name), StringComparer.OrdinalIgnoreCase);
         var refused = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var translated = new Dictionary<string, (string Sql, HashSet<string> Reaches)>(StringComparer.OrdinalIgnoreCase);
@@ -1054,6 +1092,7 @@ internal sealed class Catalog(Config config, WriteLayer write, DacpacSchema sche
                     try
                     {
                         Exec(conn, $"CREATE OR REPLACE VIEW {SqlText.Quote(config.Schema)}.{SqlText.Quote(name)} AS {sql}");
+                        views.Add(name);
                         if (config.Lazy) Reads(name, sql);
                     }
                     catch (Exception e)
