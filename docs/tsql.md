@@ -36,14 +36,21 @@ nothing about which rows come back.
 | `CAST(x AS NVARCHAR(MAX))`, `INT`, `BIT`, `DATETIME2`, `UNIQUEIDENTIFIER`, `MONEY` | `VARCHAR`, `INTEGER`, `BOOLEAN`, `TIMESTAMP`, `UUID`, `DECIMAL(19,4)` |
 | `CONVERT(INT, x)` | `CAST(x AS INTEGER)` |
 | `[flag] * [n]` where `flag` is a `bit` | `CAST(flag AS INTEGER) * n`, as T-SQL converts it |
+| `a ^ b`, `a & b`, `a \| b`, `~a` | `xor(a, b)`, `(a & b)`, `(a \| b)`, `(~a)` |
+| `~[flag]`, `[flag] ^ CAST(1 AS bit)` where `flag` is a `bit` | `(NOT flag)`, `CAST(xor(…) AS BOOLEAN)` |
 
 `+` becomes `||` only where one side is provably text — a string literal, a `CAST` to a character
 type, or a function that returns one. Everywhere else it stays arithmetic, because guessing would
 turn `1 + 2` into `'12'`.
 
-A `bit` is converted for arithmetic only where the column resolves to one, since DuckDB refuses
-`BOOLEAN * INTEGER` outright. A reference into a derived table resolves to nothing and is left
-alone — DuckDB's error is better than a cast nobody can justify.
+A `bit` is converted for arithmetic only where it is known to be one — a column that resolves to
+one, a parameter bound as one, a `CAST` or `CONVERT` to one, or a bitwise operator over them — since
+DuckDB refuses `BOOLEAN * INTEGER` outright. A bitwise operator is parenthesized because T-SQL ranks
+it with `+` and DuckDB below it, and `^` becomes `xor` because DuckDB's `^` is a power. Over two
+bits it answers a bit and over a bit and an integer an integer, as T-SQL does, and a null propagates
+through either. `~` over a bit is `NOT`, which is how EF Core's `ORDER BY ~CAST(a ^ b AS bit)` — a
+comparison ordered as a value — comes out right. A reference into a derived table resolves to
+nothing and is left alone — DuckDB's error is better than a cast nobody can justify.
 
 ## Functions
 
