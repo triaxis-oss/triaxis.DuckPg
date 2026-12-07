@@ -210,6 +210,14 @@ What a dacpac buys a lake is [schema.md](../schema.md); this is how it is read a
   exactly what a client reads. Because it is row-local it costs a pass over the rows being written
   rather than a scan of the table, which is what makes asking it on every write affordable where
   asking about a declared unique is not.
+- **`NOT NULL` is held as a check, one question for all of a table's columns**, which answers with
+  the message naming the first column it finds null -- a `Check` with no message of its own throws
+  what its row says, since one fixed message cannot name the column SQL Server's 515 names. DuckDB's
+  own `NOT NULL` is not used: a layered UPDATE copies the whole row into the write table, so a null a
+  read layer holds would refuse every write to that row; and DuckDB's refusal is in its words, not
+  SQL Server's. An UPDATE asks only about what it assigns, for the same reason -- a row a read layer
+  holds with such a null is one SQL Server could never have held, and that is the files' gap rather
+  than the statement's.
 - **What the rule is about is the row as the table will hold it.** `Gateway.Filled` puts the declared
   default under a column an insert left out, and a typed NULL under one with no default -- a
   store-generated key among them. `NOT (…)` over an unknown is unknown, and an unknown row is not one

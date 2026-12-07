@@ -716,6 +716,10 @@ internal sealed class Catalog(Config config, WriteLayer write, DacpacSchema sche
     public IReadOnlyList<DeclaredCheck> Checks(Table table) =>
         checks.GetOrAdd(table.Name, _ => [.. Translated(table)]);
 
+    /// The columns the dacpac declares NOT NULL, past the ones the store fills in itself.
+    public IEnumerable<string> NotNull(Table table) =>
+        table.Columns.Where(c => !c.Identity && schema.NotNull(table.Name, c.Name)).Select(c => c.Name);
+
     /// The checks the dacpac declares for a table, in DuckDB's dialect. One the translator cannot
     /// render, or that names a column the lake does not publish, is dropped with a warning: a lake
     /// showing a subset of a declared table loses the rule rather than failing every write to it.

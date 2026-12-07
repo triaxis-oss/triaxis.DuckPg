@@ -75,6 +75,13 @@ to the table. A predicate that comes out unknown passes, as on SQL Server, and a
 left out is checked as the value it defaults to. Unlike a key this is a rule about one row, so it
 costs a pass over the rows being written rather than a scan of the table.
 
+**Nulls.** A column declared `NOT NULL` refuses a null the way SQL Server does — error 515, naming
+the column — and is held the way a check is: over the rows a statement is about to write, on a
+layered lake and a materialized one alike. A column an insert leaves out is asked as what it defaults
+to, so one with no default refuses the row; a store-generated key is not asked at all. An update is
+asked only about the columns it assigns, so a null a read layer already holds is served and kept
+rather than refusing every later write to its row: the layers are not checked at startup for it.
+
 **References.** A `DELETE` of a row something still points at fails the way SQL Server fails it —
 error 547, naming the constraint — rather than quietly leaving an orphan. The check is over the
 *merged view*, since a row pointing at this one may live in any layer, and it runs before anything is

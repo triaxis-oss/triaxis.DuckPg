@@ -13,7 +13,8 @@ static class Dacpac
                             string[]? Identity = null,
                             (string Name, string[] Columns, bool AsIndex)[]? Uniques = null,
                             (string Name, string[] Columns, string Filter)[]? Filtered = null,
-                            (string Name, string Expression)[]? Checks = null);
+                            (string Name, string Expression)[]? Checks = null,
+                            string[]? NotNull = null);
 
     /// A view is modelled as its query alone -- the `CREATE VIEW` header never reaches model.xml.
     public record ViewModel(string Name, string Query);
@@ -57,14 +58,19 @@ static class Dacpac
         El("SqlTable", $"[dbo].[{table.Name}]",
             Rel("Columns", [.. table.Columns.Select(c =>
                 El("SqlSimpleColumn", $"[dbo].[{table.Name}].[{c.Column}]",
-                    Identity(table, c.Column),
+                    Properties(table, c.Column),
                     Rel("TypeSpecifier", El("SqlTypeSpecifier", null, Rel("Type", Ref($"[{c.Type}]"))))))]));
 
-    /// A store-generated column says so with a property of its own, as DacFx writes it.
-    static object[] Identity(TableModel table, string column) =>
-        table.Identity?.Contains(column) == true
-            ? [new XElement(Dac + "Property", new XAttribute("Name", "IsIdentity"), new XAttribute("Value", "True"))]
-            : [];
+    /// A store-generated column and one that allows no nulls each say so with a property of their
+    /// own, as DacFx writes them.
+    static IEnumerable<XElement> Properties(TableModel table, string column)
+    {
+        if (table.Identity?.Contains(column) == true) yield return Property("IsIdentity", "True");
+        if (table.NotNull?.Contains(column) == true) yield return Property("IsNullable", "False");
+    }
+
+    static XElement Property(string name, string value) =>
+        new(Dac + "Property", new XAttribute("Name", name), new XAttribute("Value", value));
 
     static XElement View(ViewModel view) =>
         El("SqlView", $"[dbo].[{view.Name}]", Script("QueryScript", view.Query));

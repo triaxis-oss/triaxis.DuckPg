@@ -13,8 +13,9 @@ enum PlanKind { Rows, Count, NoOp, Empty }
 /// rewritten DML statement does -- what it touches is not what its last step writes.
 /// A query that must find nothing, and what to say when it does. What a check stands for is a rule
 /// the layers keep rather than DuckDB: a constraint over the merged view is not one a table can
-/// declare, since the row it protects may live in any layer.
-sealed record Check(string Sql, string Message, string SqlState);
+/// declare, since the row it protects may live in any layer. With no `Message`, the row the query
+/// found is the message, for a rule that has to say which of several things broke it.
+sealed record Check(string Sql, string? Message, string SqlState);
 
 /// The key a plan makes up rather than being given: the step that writes the rows hands it back with
 /// `RETURNING`, so what a caller is later told it got is what was actually written down.
@@ -419,7 +420,8 @@ sealed class Gateway(Config config, Catalog catalog, WriteLayer write, DuckDBCon
 
         // What the rows will hold once the store has filled in what the statement left out, which is
         // what a declared check is a rule about.
-        var checks = Breaks(table, $"SELECT {Filled(table, columns)} FROM {written}", "INSERT");
+        var checks = Breaks(table, $"SELECT {Filled(table, columns)} FROM {written}", "INSERT",
+                            table.Columns.Select(c => c.Name));
 
         if (returning > 0)
             return RewriteReturning(table, columns, rest, returning, duplicates, checks);
@@ -447,7 +449,8 @@ sealed class Gateway(Config config, Catalog catalog, WriteLayer write, DuckDBCon
             });
     }
 
-    /// Every declared `CHECK` the table has, as a question about the rows a statement is about to
+    /// Every rule the table declares about one row -- each `CHECK`, and the columns that may not hold
+    /// a null among the ones the statement `assigns` -- as a question about the rows it is about to
     /// write. A check is row-local, so unlike a key it costs a pass over those rows rather than a
     /// scan of the table -- and it is asked here, before any step runs, for the reason a reference
     /// is: a statement outside a transaction commits each step as it goes.
@@ -459,12 +462,29 @@ sealed class Gateway(Config config, Catalog catalog, WriteLayer write, DuckDBCon
     ///
     /// A predicate that comes out NULL passes, as it does on SQL Server: `NOT (…)` over an unknown
     /// is unknown, and an unknown row is not one the question returns.
-    Check[] Breaks(Table table, string written, string operation) =>
-        [.. Catalog.Checks(table).Select(check => new Check(
+    ///
+    /// An UPDATE is asked about nulls only in what it assigns: a null a read layer already holds is
+    /// the files' to answer for, not the statement's.
+    Check[] Breaks(Table table, string written, string operation, IEnumerable<string> assigns)
+    {
+        var checks = Catalog.Checks(table).Select(check => new Check(
             $"SELECT 1 FROM ({written}) AS \"_checked\" WHERE NOT ({check.Sql}) LIMIT 1",
             $"The {operation} statement conflicted with the CHECK constraint \"{check.Name}\". " +
             $"The conflict occurred in database \"{Config.DatabaseName}\", table \"{table.Name}\".",
-            "23514"))];
+            "23514"));
+
+        var required = Catalog.NotNull(table).Intersect(assigns, StringComparer.OrdinalIgnoreCase).ToList();
+        if (required.Count == 0) return [.. checks];
+
+        var messages = string.Join(" ", required.Select(column =>
+            $"WHEN {SqlText.Quote(column)} IS NULL THEN " + SqlText.Literal(
+                $"Cannot insert the value NULL into column '{column}', table " +
+                $"'{Config.DatabaseName}.dbo.{table.Name}'; column does not allow nulls. {operation} fails.")));
+        return [.. checks, new Check(
+            $"SELECT \"_refused\" FROM (SELECT CASE {messages} END AS \"_refused\" FROM ({written}) AS \"_checked\") " +
+            $"WHERE \"_refused\" IS NOT NULL LIMIT 1",
+            null, "23502")];
+    }
 
     /// The rows a statement writes as the table will hold them: what it gave, and the declared
     /// default for what it left out. A column with no default -- a store-generated key among them --
@@ -783,14 +803,15 @@ sealed class Gateway(Config config, Catalog catalog, WriteLayer write, DuckDBCon
             var rewritten = $"SELECT {projection} FROM {target} WHERE {predicate}";
             var named = Refused(table, $"SELECT {projection}, {was} FROM {target} WHERE {predicate}",
                                 replacing: true);
+            var breaks = Breaks(table, rewritten, "UPDATE", assignments.Keys);
 
             // `OUTPUT` is answered off the rows as written, which is what DuckDB's own `RETURNING`
             // hands back -- `DELETED` is refused everywhere here, so there is no older row to want.
             return answered is null
                 ? Plan.Count("UPDATE", passed) with
-                    { Dirty = [table.Name], Checks = Breaks(table, rewritten, "UPDATE"), Violation = named }
+                    { Dirty = [table.Name], Checks = breaks, Violation = named }
                 : new Plan(PlanKind.Rows, [$"{passed} RETURNING {answered}"], "UPDATE") with
-                    { Dirty = [table.Name], Checks = Breaks(table, rewritten, "UPDATE"), Violation = named };
+                    { Dirty = [table.Name], Checks = breaks, Violation = named };
         }
 
         // Which rows a `TOP (n)` settled on is decided once, on the keys, and everything after it
@@ -838,7 +859,7 @@ sealed class Gateway(Config config, Catalog catalog, WriteLayer write, DuckDBCon
         // already holds, so answering costs one more read of a table the plan had to build anyway.
         Check[] checks = [.. duplicates.Checks,
                           .. Breaks(table, $"SELECT {(from < 0 ? "" : "DISTINCT ")}{projection} " +
-                                           $"FROM {scan} WHERE {checking}", "UPDATE")];
+                                           $"FROM {scan} WHERE {checking}", "UPDATE", assignments.Keys)];
 
         if (answered is not null)
             return Promoting(table, new Plan(PlanKind.Rows,

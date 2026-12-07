@@ -627,7 +627,7 @@ sealed class TdsSession(TcpClient client, Gateway gateway, DuckDBConnection duck
         {
             using var command = Command(check.Sql, parameters);
             using var reader = command.ExecuteReader();
-            if (reader.Read()) throw new PgError(check.SqlState, check.Message);
+            if (reader.Read()) throw new PgError(check.SqlState, check.Message ?? reader.GetString(0));
         }
     }
 
@@ -1324,6 +1324,7 @@ sealed class TdsSession(TcpClient client, Gateway gateway, DuckDBConnection duck
             _ => PgError.SqlStateOf(e) switch
             {
                 "23503" => 547,     // a reference still points at the row
+                "23502" => 515,     // a column that does not allow nulls
                 "23505" => 2627,    // the key is already there
                 "42P01" => 208,     // invalid object name
                 "42703" => 207,     // invalid column name
