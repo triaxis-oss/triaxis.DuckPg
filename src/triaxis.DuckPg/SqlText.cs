@@ -238,4 +238,28 @@ static class SqlText
 
     static bool IsBoundary(string sql, int i) =>
         i < 0 || i >= sql.Length || !(char.IsLetterOrDigit(sql[i]) || sql[i] is '_' or '$');
+
+    /// An object's own name out of a multipart name written as text -- `[dbo].[order.lines]` names
+    /// `order.lines`, so only a dot outside the quoting splits, and a doubled closer inside it is
+    /// the character itself.
+    public static string LastPart(string text)
+    {
+        var part = new StringBuilder();
+        var close = '\0';
+        for (var i = 0; i < text.Length; i++)
+        {
+            var c = text[i];
+            if (close != '\0')
+            {
+                if (c == close && i + 1 < text.Length && text[i + 1] == close) { part.Append(c); i++; }
+                else if (c == close) close = '\0';
+                else part.Append(c);
+            }
+            else if (c == '[') close = ']';
+            else if (c == '"') close = '"';
+            else if (c == '.') part.Clear();
+            else part.Append(c);
+        }
+        return part.ToString();
+    }
 }

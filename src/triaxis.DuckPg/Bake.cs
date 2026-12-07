@@ -59,7 +59,7 @@ sealed class Bake(Config config, Catalog catalog, DuckDBConnection duck, IDuckDb
             macros.ExecuteNonQuery();
         }
 
-        HostFunctions.Register(duck);
+        HostFunctions.Register(duck, catalog.ObjectId);
         catalog.Build(duck);
         Declare();
 
@@ -173,7 +173,7 @@ sealed class Bake(Config config, Catalog catalog, DuckDBConnection duck, IDuckDb
             macros.ExecuteNonQuery();
         }
 
-        HostFunctions.Register(duck);
+        HostFunctions.Register(duck, catalog.ObjectId);
         catalog.Build(duck);
 
         Directory.CreateDirectory(directory);

@@ -192,7 +192,7 @@ sealed class TSqlWriter(TSqlContext context)
                 if (execute.Arguments is not [{ Value: Literal { Kind: LiteralKind.String } literal }])
                     throw new TSqlException("sp_tablecollations_100 takes the name of a table, written as a string", 0);
 
-                var table = LastPart(literal.Text);
+                var table = SqlText.LastPart(literal.Text);
 
                 // An inlined lake put nothing in `information_schema`, so the columns are asked of
                 // the merge itself -- which is the same list in the same order, and the one the
@@ -939,33 +939,9 @@ sealed class TSqlWriter(TSqlContext context)
     /// one a key was generated in.
     static string Named(Expr argument) => argument switch
     {
-        Literal { Kind: LiteralKind.String, Text: var text } => LastPart(text),
+        Literal { Kind: LiteralKind.String, Text: var text } => SqlText.LastPart(text),
         _ => throw new TSqlException("IDENT_CURRENT takes the name of a table, written as a string", 0),
     };
-
-    /// The table's own name out of a multipart name written as text -- `[dbo].[order.lines]` names
-    /// `order.lines`, so only a dot outside the quoting splits, and a doubled closer inside it is
-    /// the character itself.
-    static string LastPart(string text)
-    {
-        var part = new StringBuilder();
-        var close = '\0';
-        for (var i = 0; i < text.Length; i++)
-        {
-            var c = text[i];
-            if (close != '\0')
-            {
-                if (c == close && i + 1 < text.Length && text[i + 1] == close) { part.Append(c); i++; }
-                else if (c == close) close = '\0';
-                else part.Append(c);
-            }
-            else if (c == '[') close = ']';
-            else if (c == '"') close = '"';
-            else if (c == '.') part.Clear();
-            else part.Append(c);
-        }
-        return part.ToString();
-    }
 
     string Variable(VariableRef variable)
     {
@@ -1174,6 +1150,16 @@ sealed class TSqlWriter(TSqlContext context)
 
             case "ident_current" when args.Count == 1:
                 Put(Numeric(context.Identities?.Invoke(Named(args[0]))));
+                return true;
+
+            // Answered while the statement runs, since the name is most often a parameter.
+            case "object_id" when args.Count is 1 or 2:
+                Put("duckpg_object_id(");
+                Expression(args[0]);
+                Put(", ");
+                if (args.Count == 2) Expression(args[1]);
+                else Put("''");
+                Put(")");
                 return true;
 
             default:

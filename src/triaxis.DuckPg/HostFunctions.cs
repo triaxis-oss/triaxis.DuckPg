@@ -17,8 +17,19 @@ namespace triaxis.DuckPg;
 /// per row.
 static class HostFunctions
 {
-    public static void Register(DuckDBConnection conn)
+    public static void Register(DuckDBConnection conn, Func<string, string, int?> objectId)
     {
+        conn.RegisterScalarFunction<string, string, int>("duckpg_object_id", (readers, writer, count) =>
+        {
+            for (ulong row = 0; row < count; row++)
+            {
+                if (objectId(readers[0].GetValue<string>(row), readers[1].GetValue<string>(row)) is { } id)
+                    writer.WriteValue(id, row);
+                else
+                    writer.WriteNull(row);
+            }
+        });
+
         // The store's own hash, in the format SQL Server writes: a two-byte version, a four-byte
         // salt, and SHA-512 over the password as UTF-16 followed by that salt. Same shape means a
         // hash a real SQL Server wrote verifies here, and one written here verifies there.

@@ -38,7 +38,7 @@ publish a temp-directory convention as API.
 | `PgWire.cs`, `PgTypes.cs`, `PgServer.cs`, `PgSession.cs` | The PostgreSQL protocol. Rarely the thing that is wrong. |
 | `TdsWire.cs`, `TdsTypes.cs`, `TdsServer.cs`, `TdsSession.cs` | The TDS protocol: packets, TLS, tokens, RPC, transactions. |
 | `TSql/` | Lexer, parser, AST and DuckDB renderer for the T-SQL a client sends. |
-| `HostFunctions.cs` | The SQL Server functions answered in .NET: `pwdencrypt`, `pwdcompare`, `CONVERT` styles. |
+| `HostFunctions.cs` | The SQL Server functions answered in .NET: `pwdencrypt`, `pwdcompare`, `CONVERT` styles, `OBJECT_ID`. |
 | `SqlText.cs` | Enough SQL scanning to find top-level keywords without a parser. |
 | `SortedRows.cs` | `IRows`, and a result held and sorted here rather than by DuckDB. |
 | `DuckDbLibrary.cs` | Finding the machine's DuckDB, and the AOT dependencies DuckDB.NET needs. |
