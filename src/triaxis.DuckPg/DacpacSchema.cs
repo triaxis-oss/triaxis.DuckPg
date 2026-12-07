@@ -75,6 +75,9 @@ sealed class DacpacSchema
     public string? Default(string table, string column) =>
         model.Defaults.GetValueOrDefault((table, column));
 
+    public bool NotNull(string table, string column) =>
+        model.NotNull.TryGetValue(table, out var columns) && columns.Contains(column);
+
     /// What the declared schema says points at what.
     public IReadOnlyList<Reference> References => model.References;
 
@@ -118,6 +121,7 @@ sealed class DacpacModel
     public readonly Dictionary<string, string[]> Keys = new(StringComparer.OrdinalIgnoreCase);
     public readonly Dictionary<string, string> KeyNames = new(StringComparer.OrdinalIgnoreCase);
     public readonly Dictionary<(string Table, string Column), string> Defaults = new();
+    public readonly Dictionary<string, HashSet<string>> NotNull = new(StringComparer.OrdinalIgnoreCase);
     public readonly Dictionary<string, string> Views = new(StringComparer.OrdinalIgnoreCase);
     public readonly List<Reference> References = [];
     public readonly List<Unique> Uniques = [];
@@ -183,6 +187,12 @@ sealed class DacpacModel
 
             declared.Add(new Column(columnName, DuckDbType(specifier),
                                     Identity: Property(column, "IsIdentity") == "True"));
+            if (Property(column, "IsNullable") == "False")
+            {
+                if (!NotNull.TryGetValue(name, out var columns))
+                    NotNull[name] = columns = new(StringComparer.OrdinalIgnoreCase);
+                columns.Add(columnName);
+            }
         }
 
         if (declared.Count == 0) return false;

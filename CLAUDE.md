@@ -32,7 +32,7 @@ publish a temp-directory convention as API.
 | `Bake.cs` | `duckpg bake`: the same catalog with no doors, written out as one parquet a table or as the database a materialized lake would hold. |
 | `BakedBase.cs` | The copy of a baked database a run serves, and the scratch file it goes in when there is no store. |
 | `WriteLayer.cs` | The top layer: DuckDB tables loaded from files, and persisted back to them. |
-| `DacpacSchema.cs` | The declared schema as a service: finds the dacpac, reads `model.xml` for columns, keys, uniques, defaults and views. No DacFx. |
+| `DacpacSchema.cs` | The declared schema as a service: finds the dacpac, reads `model.xml` for columns, nullability, keys, uniques, defaults and views. No DacFx. |
 | `Gateway.cs` | Statement translation: catalog shims, GUC no-ops, DML rewriting. `Shims` lives here. |
 | `Doorway.cs` | A front door's sockets: the listener, the connections it accepted, and closing both. |
 | `PgWire.cs`, `PgTypes.cs`, `PgServer.cs`, `PgSession.cs` | The PostgreSQL protocol. Rarely the thing that is wrong. |
