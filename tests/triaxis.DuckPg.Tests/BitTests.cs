@@ -20,11 +20,13 @@ public class BitTests : IDisposable
 
     public void Dispose() => lake.Dispose();
 
-    List<string> Rows(string sql)
+    List<string> Rows(string sql, params SqlParameter[] parameters)
     {
         using var connection = new SqlConnection(lake.SqlConnectionString());
         connection.Open();
-        using var reader = new SqlCommand(sql, connection).ExecuteReader();
+        using var command = new SqlCommand(sql, connection);
+        command.Parameters.AddRange(parameters);
+        using var reader = command.ExecuteReader();
 
         var rows = new List<string>();
         while (reader.Read())
@@ -54,6 +56,46 @@ public class BitTests : IDisposable
 
         // A column that is not a bit is left alone: converting one would truncate it.
         Assert.Equal(["7.5", "7.5"], Rows("SELECT [pKey] * [weight] FROM [obligations] ORDER BY [pKey]"));
+    }
+
+    /// EF Core orders by a comparison this way: `^` is DuckDB's power, and `~` has no BOOLEAN form.
+    [Fact]
+    public void AComparisonOrdersAsABit()
+    {
+        Assert.Equal(["5", "3"], Rows("SELECT [pKey] FROM [obligations] ORDER BY ~CAST([pKey] ^ 5 AS bit) DESC, [pKey]"));
+    }
+
+    [Fact]
+    public void BitwiseOperatorsMeanWhatTheyDoInTSql()
+    {
+        Assert.Equal(["5", "3"], Rows("SELECT [pKey] ^ 6 FROM [obligations] ORDER BY [pKey]"));
+        Assert.Equal(["-4", "-6"], Rows("SELECT ~[pKey] FROM [obligations] ORDER BY [pKey]"));
+        // T-SQL ranks bitwise operators with `+`, or above it for `~`; DuckDB ranks them below.
+        Assert.Equal(["1"], Rows("SELECT 2 & 1 + 1"));
+        Assert.Equal(["-2"], Rows("SELECT ~2 + 1"));
+    }
+
+    [Fact]
+    public void ABitwiseOperatorOverBitsAnswersABit()
+    {
+        Assert.Equal(["False", "True"], Rows("SELECT ~[NotificationRole] FROM [obligations] ORDER BY [pKey]"));
+        Assert.Equal(["False", "True"], Rows(
+            "SELECT [NotificationRole] ^ CAST(1 AS bit) FROM [obligations] ORDER BY [pKey]"));
+        Assert.Equal(["True", "False"], Rows(
+            "SELECT [NotificationRole] & CONVERT(bit, 1) FROM [obligations] ORDER BY [pKey]"));
+        // A null propagates, where `OR` would answer true for one.
+        Assert.Equal(["", ""], Rows(
+            "SELECT [NotificationRole] | CAST(NULL AS bit) FROM [obligations] ORDER BY [pKey]"));
+        Assert.Equal(["1", "0"], Rows("SELECT [pKey] & [NotificationRole] FROM [obligations] ORDER BY [pKey]"));
+    }
+
+    /// EF Core compares a bit column to a bool parameter as `~([column] ^ @p)`.
+    [Fact]
+    public void AParameterBoundAsABitIsOne()
+    {
+        Assert.Equal(["True", "False"], Rows(
+            "SELECT ~([NotificationRole] ^ @p) FROM [obligations] ORDER BY [pKey]",
+            new SqlParameter("@p", System.Data.SqlDbType.Bit) { Value = true }));
     }
 
     /// Everything else a bit reaches already agreed between the two, and stays untouched.

@@ -35,7 +35,9 @@ sealed record TSqlContext(
     Func<string, string?>? Inlined = null,
     /// Filled, when given, with the name of every table and declared function the statement
     /// resolves onto the lake -- what it would reach if it ran, read off the tree as it is rendered.
-    ISet<string>? Reaches = null);
+    ISet<string>? Reaches = null,
+    /// The parameters the caller bound as a `bit`, since a parameter carries no type in the text.
+    IReadOnlySet<string>? Bits = null);
 
 /// Renders the parsed statement as DuckDB SQL. Every difference between the dialects is decided
 /// here, on the tree, where the shape of the statement is known -- not on its text, where it is not.
@@ -490,13 +492,25 @@ sealed class TSqlWriter(TSqlContext context)
         return null;
     }
 
+    /// Whether T-SQL would type the expression a `bit`.
+    bool Bit(Expr expr) => expr switch
+    {
+        ParenExpr paren => Bit(paren.Inner),
+        CastExpr cast => TypeName(cast.Type) == "BOOLEAN",
+        ConvertExpr convert => TypeName(convert.Type) == "BOOLEAN",
+        UnaryExpr { Operator: "~" } unary => Bit(unary.Operand),
+        BinaryExpr binary when Bitwise.Contains(binary.Operator) => Bit(binary.Left) && Bit(binary.Right),
+        VariableRef { System: false } variable => context.Bits?.Contains(variable.Name) == true,
+        _ => TypeOf(expr) == "BOOLEAN",
+    };
+
     /// T-SQL converts a `bit` to an integer to do arithmetic with it; DuckDB's BOOLEAN does no such
-    /// thing, and says so rather than guessing. The conversion is written here, where the column has
-    /// just been resolved -- and only there, because a `CASE WHEN` around anything else would take a
-    /// number for a truth value and answer 1.
+    /// thing, and says so rather than guessing. The conversion is written only where the expression is
+    /// known to be a bit, because a `CASE WHEN` around anything else would take a number for a truth
+    /// value and answer 1.
     void Operand(Expr expr)
     {
-        if (TypeOf(expr) != "BOOLEAN") { Expression(expr); return; }
+        if (!Bit(expr)) { Expression(expr); return; }
 
         Put("CAST(");
         Expression(expr);
@@ -749,6 +763,13 @@ sealed class TSqlWriter(TSqlContext context)
                 Put(")");
                 return;
 
+            // Parenthesized, since DuckDB ranks `~` below `+`; and DuckDB has no `~` over a BOOLEAN.
+            case UnaryExpr { Operator: "~" } unary:
+                Put(Bit(unary.Operand) ? "(NOT " : "(~");
+                Expression(unary.Operand);
+                Put(")");
+                return;
+
             case UnaryExpr unary:
                 Put(unary.Operator == "NOT" ? "NOT " : unary.Operator);
                 Expression(unary.Operand);
@@ -840,8 +861,12 @@ sealed class TSqlWriter(TSqlContext context)
     /// an aggregate, a CASE -- DuckDB already answers the way SQL Server does.
     static readonly HashSet<string> Arithmetic = ["+", "-", "*", "/", "%"];
 
+    static readonly HashSet<string> Bitwise = ["&", "|", "^"];
+
     void Binary(BinaryExpr binary)
     {
+        if (Bitwise.Contains(binary.Operator)) { BitwiseBinary(binary); return; }
+
         var text = binary.Operator == "+" && (Textual(binary.Left) || Textual(binary.Right));
         var op = text ? "||" : binary.Operator;
 
@@ -852,6 +877,23 @@ sealed class TSqlWriter(TSqlContext context)
         operand(binary.Left);
         Put($" {op} ");
         operand(binary.Right);
+    }
+
+    /// The operator is always parenthesized, since T-SQL ranks it with `+` and DuckDB below it, and
+    /// `^` is DuckDB's power. Over two bits T-SQL answers a bit, which the integer result is cast back
+    /// to -- a null still propagates, where `AND` would answer false for one.
+    void BitwiseBinary(BinaryExpr binary)
+    {
+        var bits = Bit(binary.Left) && Bit(binary.Right);
+        var (open, separator) = binary.Operator == "^" ? ("xor(", ", ") : ("(", $" {binary.Operator} ");
+
+        if (bits) Put("CAST(");
+        Put(open);
+        Operand(binary.Left);
+        Put(separator);
+        Operand(binary.Right);
+        Put(")");
+        if (bits) Put(" AS BOOLEAN)");
     }
 
     static readonly HashSet<string> TextFunctions = new(StringComparer.OrdinalIgnoreCase)

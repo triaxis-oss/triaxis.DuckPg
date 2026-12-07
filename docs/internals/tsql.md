@@ -28,14 +28,19 @@ The dialect as a client meets it is [tsql.md](../tsql.md); this is how the parse
   way, which is what keeps the [small-table
   sort](performance.md#sorting-a-small-table-here-rather-than-in-duckdb) answering what DuckDB was
   asked.
-- **A `bit` is converted for arithmetic, and only where the column resolves to one.** T-SQL makes a
+- **A `bit` is converted for arithmetic, and only where it is known to be one.** T-SQL makes a
   `bit` an integer to multiply it; DuckDB refuses `BOOLEAN * INTEGER` outright. The cast is written
-  by `TSqlWriter.Operand`, which asks `TypeOf` what the column actually is -- `TSqlContext.Tables`
+  by `TSqlWriter.Operand`, which asks `Bit`, and for a column `TypeOf` -- `TSqlContext.Tables`
   is the catalog's types, and `Scope` binds each FROM clause before the items that read it, since
   the items are written first. Guessing instead is not available: `CASE WHEN 5` is *true* to DuckDB,
   so a coercion applied to a number would answer 1 rather than fail, and casting a DECIMAL that was
   taken for a `bit` would truncate it. A reference into a derived table resolves to nothing and is
   left alone -- DuckDB's error is better than a cast nobody can justify.
+- **A bitwise operator over two bits is the integer operator cast back to a bit**, and `~` over one
+  is `NOT`. `AND` and `OR` read the same, but answer false and true over a null where T-SQL answers
+  null, which is why `TSqlWriter.BitwiseBinary` goes through the integers. EF Core is what sends
+  these: a bool compared as a value is `~CAST(a ^ b AS bit)`. A parameter has no type in the text,
+  so the TDS door hands over which ones were bound as a `bit` in `TSqlContext.Bits`.
 - **`COUNT` is an `int` in SQL Server and a BIGINT in DuckDB**, and an application casting the
   scalar to `int` throws on the difference. `TSqlWriter.Function` casts a `COUNT` back, around the
   window clause as well, and renders `COUNT_BIG` as the plain count -- which is how a caller asks
