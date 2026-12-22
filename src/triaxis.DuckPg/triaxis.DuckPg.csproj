@@ -18,7 +18,7 @@
          request, or one a consumer brings with DuckDB.NET.Data.Full. 420 MB of every platform's
          library is not something a dependency should decide on someone's behalf. -->
     <PackageReference Include="DuckDB.NET.Data" Version="1.5.5" />
-    <PackageReference Include="YamlDotNet" Version="16.3.0" />
+    <PackageReference Include="YamlDotNet" Version="18.1.2" />
     <PackageReference Include="Microsoft.Extensions.Configuration.Binder" Version="10.0.0" />
     <PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" Version="10.0.0" />
     <PackageReference Include="Microsoft.Extensions.Logging" Version="10.0.0" />
