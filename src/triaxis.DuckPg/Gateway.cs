@@ -681,9 +681,11 @@ sealed class Gateway(Config config, Catalog catalog, WriteLayer write, DuckDBCon
             });
     }
 
-    /// The declared identities a statement does not name, and so leaves to the store.
+    /// The declared identities a statement does not name, and so leaves to the store -- and the late
+    /// defaults, which the store does not hold; see `ColumnDefault`.
     static List<Column> Generated(Table table, List<string> columns) =>
-        [.. table.Columns.Where(c => c.Identity && !columns.Contains(c.Name, StringComparer.OrdinalIgnoreCase))];
+        [.. table.Columns.Where(c => (c.Identity || c.Default is { Late: true })
+                                     && !columns.Contains(c.Name, StringComparer.OrdinalIgnoreCase))];
 
     /// The key this statement makes up, out of everything it fills in -- a declared default is
     /// filled in too and is not one, since a caller asking what it got back means the identity.
