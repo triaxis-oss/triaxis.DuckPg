@@ -75,6 +75,11 @@ public class TSqlTests
         "SELECT timezone('UTC', make_timestamp(2026, 8, 20, 13, 45, (30) + (0) / pow(10.0, 0)) "
             + "- (2) * INTERVAL '1 hour' - (30) * INTERVAL '1 minute')")]
     [InlineData("SELECT CEILING(x) FROM t", """SELECT ceil("x") FROM "lake"."t" """)]
+    [InlineData("SELECT d AT TIME ZONE z FROM t", """SELECT timezone(duckpg_zone("z"), "d") FROM "lake"."t" """)]
+    [InlineData("SELECT CAST(d AT TIME ZONE 'UTC' AT TIME ZONE z AS datetime) FROM t",
+        """SELECT CAST(timezone(duckpg_zone("z"), timezone(duckpg_zone('UTC'), "d")) AS TIMESTAMP) FROM "lake"."t" """)]
+    [InlineData("SELECT CAST(d AS datetimeoffset) AT TIME ZONE 'UTC' FROM t",
+        """SELECT CASE WHEN duckpg_zone('UTC') IS NULL THEN NULL ELSE CAST("d" AS TIMESTAMPTZ) END FROM "lake"."t" """)]
     public void RewritesFunctions(string tsql, string expected) => Assert.Equal(expected.Trim(), Translate(tsql));
 
     [Theory]

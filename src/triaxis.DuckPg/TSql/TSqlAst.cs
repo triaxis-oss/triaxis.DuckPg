@@ -205,4 +205,6 @@ sealed record SubqueryExpr(Query Query) : Expr;
 
 sealed record ParenExpr(Expr Inner) : Expr;
 
+sealed record AtTimeZoneExpr(Expr Value, Expr Zone) : Expr;
+
 sealed record TypeRef(string Name, List<string> Arguments);

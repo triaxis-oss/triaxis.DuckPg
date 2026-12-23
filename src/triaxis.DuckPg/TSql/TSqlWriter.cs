@@ -504,6 +504,41 @@ sealed class TSqlWriter(TSqlContext context)
         _ => TypeOf(expr) == "BOOLEAN",
     };
 
+    /// Whether T-SQL would type the expression a `datetimeoffset`.
+    bool Offset(Expr expr) => expr switch
+    {
+        ParenExpr paren => Offset(paren.Inner),
+        AtTimeZoneExpr => true,
+        CastExpr cast => TypeName(cast.Type) == "TIMESTAMPTZ",
+        ConvertExpr convert => TypeName(convert.Type) == "TIMESTAMPTZ",
+        FunctionCall { Name: [var name] } => name.Text.Equals("datetimeoffsetfromparts", StringComparison.OrdinalIgnoreCase),
+        _ => TypeOf(expr) is "TIMESTAMPTZ" or "TIMESTAMP WITH TIME ZONE",
+    };
+
+    void Zoned(Expr zone, Expr value)
+    {
+        Put("timezone(duckpg_zone(");
+        Expression(zone);
+        Put("), ");
+        Expression(value);
+        Put(")");
+    }
+
+    /// A `datetimeoffset` cast to a type without an offset keeps its wall clock, which a TIMESTAMPTZ
+    /// no longer has -- except straight off `AT TIME ZONE`, where the zone is still in the tree.
+    void Cast(Expr value, TypeRef type)
+    {
+        var name = TypeName(type);
+        Put("CAST(");
+        if (Unwrapped(value) is AtTimeZoneExpr zoned && name is "TIMESTAMP" or "DATE" or "TIME")
+            Zoned(zoned.Zone, Offset(zoned.Value) ? zoned.Value : value);
+        else
+            Expression(value);
+        Put(" AS ").Put(name).Put(")");
+    }
+
+    static Expr Unwrapped(Expr expr) => expr is ParenExpr paren ? Unwrapped(paren.Inner) : expr;
+
     /// T-SQL converts a `bit` to an integer to do arithmetic with it; DuckDB's BOOLEAN does no such
     /// thing, and says so rather than guessing. The conversion is written only where the expression is
     /// known to be a bit, because a `CASE WHEN` around anything else would take a number for a truth
@@ -794,16 +829,26 @@ sealed class TSqlWriter(TSqlContext context)
                 return;
 
             case CastExpr cast:
-                Put("CAST(");
-                Expression(cast.Value);
-                Put(" AS ").Put(TypeName(cast.Type)).Put(")");
+                Cast(cast.Value, cast.Type);
                 return;
 
             case ConvertExpr convert:
                 if (convert.Style is not null) { Styled(convert); return; }
-                Put("CAST(");
-                Expression(convert.Value);
-                Put(" AS ").Put(TypeName(convert.Type)).Put(")");
+                Cast(convert.Value, convert.Type);
+                return;
+
+            // On a value with an offset the instant does not move, and a TIMESTAMPTZ is only the
+            // instant; the zone it was moved to is read back by `Cast`. A null zone is still a null.
+            case AtTimeZoneExpr zoned when Offset(zoned.Value):
+                Put("CASE WHEN duckpg_zone(");
+                Expression(zoned.Zone);
+                Put(") IS NULL THEN NULL ELSE ");
+                Expression(zoned.Value);
+                Put(" END");
+                return;
+
+            case AtTimeZoneExpr zoned:
+                Zoned(zoned.Zone, zoned.Value);
                 return;
 
             case InExpr inExpr:
