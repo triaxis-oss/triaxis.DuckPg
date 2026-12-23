@@ -1010,21 +1010,23 @@ internal sealed class Catalog(Config config, WriteLayer write, DacpacSchema sche
 
     /// The one body a macro can carry: an answer, and nothing else. DacFx stores every function's
     /// body wrapped in `BEGIN … END`, so that is peeled rather than required -- and the trailing
-    /// `END` of a `CASE` survives it, since only the outermost pair goes.
+    /// `END` of a `CASE` survives it, since only the outermost pair goes. Read as tokens, because
+    /// DacFx keeps the body's comments.
     static string? Returned(string body)
     {
-        var text = body.Trim();
-        if (text.StartsWith("BEGIN", StringComparison.OrdinalIgnoreCase) &&
-            text.EndsWith("END", StringComparison.OrdinalIgnoreCase))
-            text = text[5..^3].Trim();
+        var tokens = new TSqlLexer(body).Tokenize();
+        // `end` is exclusive and starts on the End token, whose position is the end of the text.
+        var (start, end) = (0, tokens.Count - 1);
+        if (end > 1 && tokens[0].Is("begin") && tokens[end - 1].Is("end"))
+        {
+            start++;
+            end--;
+        }
+        while (end > start && tokens[end - 1].Is(TokenKind.Operator, ";")) end--;
 
-        if (!text.StartsWith("RETURN", StringComparison.OrdinalIgnoreCase)) return null;
-
-        // `RETURNS`, or a column called `RETURNED`, is not the keyword.
-        var rest = text[6..];
-        if (rest.Length > 0 && (char.IsLetterOrDigit(rest[0]) || rest[0] == '_')) return null;
-
-        return rest.Trim().TrimEnd(';').Trim() is { Length: > 0 } answer ? answer : null;
+        return tokens[start].Is("return") && start + 1 < end
+            ? body[tokens[start + 1].Position..tokens[end].Position]
+            : null;
     }
 
     /// The dacpac's own views, published beside the tables they read: the query is T-SQL, so it is
