@@ -231,8 +231,9 @@ bytes already. On a 300-table lake holding 1500 rows between them:
 Most of what a start costs is finishing the schema rather than reading the rows, which is why the
 gap barely moves with the data and why this is the mode for serving one initial state over and over.
 A base also needs no dacpac, no key and no configuration: everything DuckDB can hold is in its
-catalog, and what it cannot — a declared reference with its `ON DELETE`, and the columns a schema
-says the store fills in — is in a `duckpg` schema in the same file.
+catalog, and what it cannot — a declared reference with its `ON DELETE`, the columns a schema says
+the store fills in, and a default calling a declared function — is in a `duckpg` schema in the same
+file.
 
 **The base is never written to.** The run copies it — to the `--store` if there is one and to a
 scratch file otherwise — and serves the copy, so a thousand runs share one file and each gets the

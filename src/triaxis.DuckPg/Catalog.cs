@@ -11,7 +11,14 @@ namespace triaxis.DuckPg;
 /// A declared default, in both of the forms it is needed in: `Expr` is what a row written now gets,
 /// evaluated as it is written, and `Value` is what that expression was worth when the lake was
 /// built -- which is the only honest stamp for a row in a file that predates the question.
-sealed record ColumnDefault(string Expr, string Value);
+///
+/// `Calls` names the declared functions a late default calls: the gateway stamps it, since DuckDB
+/// cannot hold it, and its `Value` is null where they had no answer while the lake was built -- see
+/// docs/internals/schema.md.
+sealed record ColumnDefault(string Expr, string? Value, IReadOnlySet<string>? Calls = null)
+{
+    public bool Late => Calls is not null;
+}
 
 /// `Identity` is a column the declaring schema says the store fills in: the caller does not send it
 /// and asks for it back. Nothing else in a lake generates a value a file does not hold.
@@ -131,6 +138,9 @@ internal sealed class Catalog(Config config, WriteLayer write, DacpacSchema sche
 
     Kept? Held(string name) => standing.GetValueOrDefault(name);
 
+    /// The table a store that is the state already holds, which no layer is read for again.
+    Kept? Stored(string name) => Keeping && Held(name) is { Type: AsTable } stored ? stored : null;
+
     /// Two questions naming no table, rather than two per table. `information_schema` and
     /// `duckdb_constraints` are table functions: every table in every attached database is
     /// materialized before the `WHERE` chooses any of them, so what a question costs is the catalog
@@ -196,18 +206,12 @@ internal sealed class Catalog(Config config, WriteLayer write, DacpacSchema sche
 
         if (config.Base is { Length: > 0 }) Adopt(conn); else FromLayers(conn);
 
-        Types = Tables.ToDictionary(
-            table => table.Key,
-            table => (IReadOnlyDictionary<string, string>)table.Value.Columns.ToDictionary(
-                column => column.Name, column => column.Type, StringComparer.OrdinalIgnoreCase),
-            StringComparer.OrdinalIgnoreCase);
-
         // A baked database already holds the views and the macros a dacpac declared -- they were
         // created when it was baked, and a copy of the file carries them. What has to be found again
         // is which macros those are, since that is what decides whether a call resolves onto the
         // lake or is left as the caller wrote it.
         if (config.Base is { Length: > 0 }) Adopted(conn);
-        else { Declared(); Macros(conn); Declared(conn); }
+        else { Declared(); Macros(conn); Declared(conn); Unpublished(); }
 
         // Once every relation a constraint names is published, since the columns are answered for
         // by attribute number and nothing has one until it exists.
@@ -224,6 +228,13 @@ internal sealed class Catalog(Config config, WriteLayer write, DacpacSchema sche
         // or JSON layer was read into.
         if (config.Compress) Exec(conn, "CHECKPOINT");
     }
+
+    void Typed() =>
+        Types = Tables.ToDictionary(
+            table => table.Key,
+            table => (IReadOnlyDictionary<string, string>)table.Value.Columns.ToDictionary(
+                column => column.Name, column => column.Type, StringComparer.OrdinalIgnoreCase),
+            StringComparer.OrdinalIgnoreCase);
 
     void FromLayers(DuckDBConnection conn)
     {
@@ -275,10 +286,32 @@ internal sealed class Catalog(Config config, WriteLayer write, DacpacSchema sche
                                   config.Collapsed);
             Diagnose(table);
 
+            // A writable table the directory holds nothing for is published as though it were not
+            // writable, and grows its write branch when something first writes to it.
+            var stacked = table with { Materialized = false };
+            if (table.Writable && write.Carries(stacked))
+            {
+                write.Prepare(conn, stacked);
+                promoted.Add(name);
+                if (write.HasTombstones(stacked)) tombstoned.Add(name);
+            }
+            Tables[name] = table;
+        }
+
+        Typed();
+
+        // Between describing the tables and publishing any: a function reads tables, and what it
+        // answers is written into the merges the tables are published as.
+        EvaluateLate(conn);
+
+        foreach (var name in found.Select(s => s.Name))
+        {
+            var table = Tables[name];
+
             // A lazy lake publishes the merge and cuts the table out of it when something first
             // names it -- unless the collapse is already done, which a store that is the state is:
             // its table is what the lake serves, and the layers are not read for it either way.
-            if (table.Materialized && config.Lazy && !(Keeping && Held(name) is { Type: AsTable }))
+            if (table.Materialized && config.Lazy && Stored(name) is null)
             {
                 // A store that is only where the tables live holds the last run's table under this
                 // name, and a view cannot be published over a name a table has.
@@ -295,16 +328,11 @@ internal sealed class Catalog(Config config, WriteLayer write, DacpacSchema sche
                 continue;
             }
 
-            // A writable table the directory holds nothing for is published as though it were not
-            // writable, and grows its write branch when something first writes to it.
-            var carries = table.Writable && write.Carries(table);
-            if (carries) { write.Prepare(conn, table); promoted.Add(name); }
-            if (carries && write.HasTombstones(table)) tombstoned.Add(name);
-
+            var carries = Promoted(table);
             if (!carries && Cached(conn, table) is { } file) copies[name] = file;
             // An inlined lake publishes no relation at all: what would have gone into the view goes
             // into each statement that names the table, which is `Scan`.
-            if (!config.Inline) Exec(conn, ViewDefinition(table, carries, tombstoned.Contains(name)));
+            if (!config.Inline) Exec(conn, ViewDefinition(table, carries, Tombstoned(table)));
             if (carries) foreach (var sequence in Sequences(conn, table)) Exec(conn, sequence);
             Tables[name] = table;
         }
@@ -335,9 +363,9 @@ internal sealed class Catalog(Config config, WriteLayer write, DacpacSchema sche
                 $"`{Bake.Meta}`, so nothing in it says what a lake is to publish. `duckpg bake " +
                 "--out <file>.duckdb` writes one that does");
 
-        if (Stamp(conn, "version") is { } version && version != "1")
+        if (Stamp(conn, "version") is { } version && version != Bake.Version)
             throw new DuckPgConfigurationException(
-                $"{config.Base} was baked as version {version} and this duckpg speaks 1 -- bake it again");
+                $"{config.Base} was baked as version {version} and this duckpg speaks {Bake.Version} -- bake it again");
 
         if (Stamp(conn, "schema") is { } baked && !Same(baked, config.Schema))
             throw new DuckPgConfigurationException(
@@ -380,6 +408,8 @@ internal sealed class Catalog(Config config, WriteLayer write, DacpacSchema sche
             if (!Keeping) Apply(conn, table);
             Tables[name] = table;
         }
+
+        Typed();
     }
 
     /// How many rows each table holds, out of what DuckDB already recorded when the bake wrote it.
@@ -500,7 +530,9 @@ internal sealed class Catalog(Config config, WriteLayer write, DacpacSchema sche
 
         using var command = conn.CreateCommand();
         command.CommandText =
-            "SELECT table_name, column_name, data_type, column_default FROM information_schema.columns " +
+            "SELECT table_name, column_name, data_type, column_default, late.expression " +
+            "FROM information_schema.columns " +
+            $"LEFT JOIN {BaseCatalog}.{Bake.Late} AS late ON late.\"table\" = table_name AND late.\"column\" = column_name " +
             "WHERE table_catalog = current_database() AND table_schema = ? ORDER BY table_name, ordinal_position";
         command.Parameters.Add(new DuckDBParameter(config.Schema));
 
@@ -516,7 +548,8 @@ internal sealed class Catalog(Config config, WriteLayer write, DacpacSchema sche
                 // OUTPUT of such a column says, and what `ON DELETE SET DEFAULT` writes. Both halves
                 // are the expression, the other one filling a read layer's gaps and a base being a
                 // lake with no layers left to fill.
-                Default: reader.IsDBNull(3) ? null : new ColumnDefault(reader.GetString(3), reader.GetString(3)),
+                Default: !reader.IsDBNull(4) ? new ColumnDefault(reader.GetString(4), null, Calls: new HashSet<string>())
+                       : reader.IsDBNull(3) ? null : new ColumnDefault(reader.GetString(3), reader.GetString(3)),
                 Identity: (identities.GetValueOrDefault(table) ?? []).Contains(column, StringComparer.OrdinalIgnoreCase)));
         }
         return shapes;
@@ -945,31 +978,46 @@ internal sealed class Catalog(Config config, WriteLayer write, DacpacSchema sche
     /// branch or a second statement is a procedure, and is left undeclared and said so at startup
     /// rather than at the first call. The body is translated on the tree like any other T-SQL, with
     /// `@parameter` rendering as the macro's own parameter rather than as a value the caller bound.
+    void Macros(DuckDBConnection conn)
+    {
+        macros.Clear();
+        foreach (var (name, refusal) in Create(conn, schema.Functions.Select(f => f.Name), Inlined))
+            if (refusal is null) macros.Add(name);
+            else logger.LogWarning("function {Function} is not published: {Reason}", name, refusal);
+    }
+
+    /// The named functions and every one they call, each with why it could not be made, or null.
     ///
     /// DuckDB binds a macro when it is created and not when it is called, so one that calls another
     /// has to be made second -- which is what a pass that stops making progress settles, exactly as
     /// it does for the views below.
-    void Macros(DuckDBConnection conn)
+    Dictionary<string, string?> Create(DuckDBConnection conn, IEnumerable<string> names, Func<string, string?> inlined)
     {
-        macros.Clear();
-        var declared = new HashSet<string>(schema.Functions.Select(f => f.Name), StringComparer.OrdinalIgnoreCase);
+        var declared = new Dictionary<string, ScalarFunction>(StringComparer.OrdinalIgnoreCase);
+        foreach (var function in schema.Functions) declared[function.Name] = function;
+        var functions = new HashSet<string>(declared.Keys, StringComparer.OrdinalIgnoreCase);
+        var made = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        var queue = new Queue<string>(names);
         var pending = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        var refused = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var function in schema.Functions)
+        while (queue.TryDequeue(out var next))
+        {
+            if (!declared.Remove(next, out var function)) continue;
             try
             {
                 if (Returned(function.Body) is not { } answer)
                     throw new InvalidOperationException(
                         "its body is more than one RETURN, and a macro is an expression");
 
+                var reaches = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var context = new TSqlContext(
                     config.Schema, new Dictionary<string, string>(),
                     new HashSet<string>(function.Parameters, StringComparer.OrdinalIgnoreCase),
-                    Environment.UserName, Types, declared, Macro: true, Inlined: Inlined);
+                    Environment.UserName, Types, functions, Macro: true, Inlined: inlined, Reaches: reaches);
 
                 var body = TSqlWriter.Write(TSqlParser.ParseExpression(answer), context);
                 var parameters = string.Join(", ", function.Parameters.Select(SqlText.Quote));
+                foreach (var called in reaches.Where(functions.Contains)) queue.Enqueue(called);
 
                 // Cast to what it was declared to return: a function returning `int` whose body adds
                 // two of them is an int in SQL Server and a BIGINT here, and a caller reading the
@@ -981,8 +1029,9 @@ internal sealed class Catalog(Config config, WriteLayer write, DacpacSchema sche
             }
             catch (Exception e)
             {
-                refused[function.Name] = e.Message.ReplaceLineEndings(" ");
+                made[function.Name] = e.Message.ReplaceLineEndings(" ");
             }
+        }
 
         while (pending.Count > 0)
         {
@@ -992,20 +1041,36 @@ internal sealed class Catalog(Config config, WriteLayer write, DacpacSchema sche
                 {
                     Exec(conn, statement);
                     pending.Remove(name);
-                    macros.Add(name);
+                    made[name] = null;
                     published++;
                 }
                 catch (Exception e)
                 {
-                    refused[name] = e.Message.ReplaceLineEndings(" ");
+                    made[name] = e.Message.ReplaceLineEndings(" ");
                 }
 
             if (published == 0) break;
         }
 
-        foreach (var name in declared.Where(n => !macros.Contains(n)))
-            logger.LogWarning("function {Function} is not published: {Reason}",
-                              name, refused.GetValueOrDefault(name, "unknown"));
+        return made;
+    }
+
+    /// A late default calling a function that was not published is dropped, as one DuckDB cannot
+    /// answer is: kept, every insert leaving its column out would fail on the missing macro.
+    void Unpublished()
+    {
+        foreach (var (name, table) in Tables.ToList())
+        {
+            var dropped = table.Columns.Where(c => c.Default?.Calls?.All(macros.Contains) == false).ToList();
+            foreach (var column in dropped)
+                logger.LogWarning("default {Expression} ignored: it calls {Function}, which is not published",
+                                  column.Default!.Expr, column.Default.Calls!.First(f => !macros.Contains(f)));
+            if (dropped.Count > 0)
+                Tables[name] = table with
+                {
+                    Columns = [.. table.Columns.Select(c => dropped.Contains(c) ? c with { Default = null } : c)],
+                };
+        }
     }
 
     /// The one body a macro can carry: an answer, and nothing else. DacFx stores every function's
@@ -1273,21 +1338,69 @@ internal sealed class Catalog(Config config, WriteLayer write, DacpacSchema sche
     /// every default cost before there was a batch, and only paid on a schema with a broken one.
     void Evaluate(DuckDBConnection conn, List<(string Expression, string Type)> defaults)
     {
-        var translated = new List<(string Expression, string Type, string Expr)>();
+        var translated = new List<(string Expression, string Type, string Expr, IReadOnlySet<string>? Calls)>();
+        var functions = new HashSet<string>(schema.Functions.Select(f => f.Name), StringComparer.OrdinalIgnoreCase);
         foreach (var (expression, type) in defaults)
             try
             {
                 // Nobody is connected when the lake is built, so `SUSER_SNAME()` in a default is the
                 // account duckpg runs as -- the only user there is at that point.
+                var reaches = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var context = new TSqlContext(config.Schema, new Dictionary<string, string>(),
-                                              new HashSet<string>(), Environment.UserName);
-                translated.Add((expression, type, TSqlWriter.Write(TSqlParser.ParseExpression(expression), context)));
+                                              new HashSet<string>(), Environment.UserName,
+                                              Functions: functions, Reaches: reaches);
+                var expr = TSqlWriter.Write(TSqlParser.ParseExpression(expression), context);
+                if (reaches.Overlaps(functions))
+                {
+                    waiting.Add((expression, type, expr, reaches));
+                    evaluated[(expression, type)] = new ColumnDefault(expr, null, reaches);
+                }
+                else
+                    translated.Add((expression, type, expr, null));
             }
             catch (Exception e)
             {
                 Ignored((expression, type), e);
             }
 
+        Answer(conn, translated);
+    }
+
+    readonly List<(string Expression, string Type, string Expr, IReadOnlySet<string>? Calls)> waiting = [];
+
+    /// What a default calling a declared function is worth, asked over the merges the tables are
+    /// about to be published as. Until it is answered it is worth nothing, which is what a function
+    /// reading a column it also fills finds there.
+    void EvaluateLate(DuckDBConnection conn)
+    {
+        if (waiting.Count == 0) return;
+
+        var made = Create(conn, waiting.SelectMany(d => d.Calls!), Standin);
+        foreach (var one in waiting.ToList())
+            if (one.Calls!.Select(made.GetValueOrDefault).FirstOrDefault(refusal => refusal is not null) is { } reason)
+            {
+                Unfilled(one.Expression, reason);
+                waiting.Remove(one);
+            }
+        Answer(conn, waiting);
+        waiting.Clear();
+        foreach (var (name, refusal) in made)
+            if (refusal is null)
+                Exec(conn, $"DROP MACRO {SqlText.Quote(config.Schema)}.{SqlText.Quote(name)}");
+
+        foreach (var (name, table) in Tables.ToList())
+            Tables[name] = table with { Columns = [.. table.Columns.Select(c => Defaulted(conn, name, c))] };
+    }
+
+    /// The merge a table will be published as, before it is -- or nothing where a store holds the
+    /// table, whose rows are then what has to be read.
+    string? Standin(string name) =>
+        Tables.GetValueOrDefault(name) is { } table && Stored(name) is null
+            ? Merged(table with { Materialized = false }, Promoted(table), Tombstoned(table))
+            : null;
+
+    void Answer(DuckDBConnection conn, List<(string Expression, string Type, string Expr, IReadOnlySet<string>? Calls)> translated)
+    {
         if (translated.Count == 0) return;
 
         try
@@ -1297,22 +1410,32 @@ internal sealed class Catalog(Config config, WriteLayer write, DacpacSchema sche
             using var reader = command.ExecuteReader();
             reader.Read();
 
-            foreach (var (i, (expression, type, expr)) in translated.Index())
+            foreach (var (i, (expression, type, expr, calls)) in translated.Index())
             {
-                var declared = reader.IsDBNull(i) ? null : new ColumnDefault(expr, Literal(conn, reader.GetString(i), type));
+                var value = reader.IsDBNull(i) ? null : Literal(conn, reader.GetString(i), type);
+                var declared = value is null && calls is null ? null : new ColumnDefault(expr, value, calls);
                 logger.LogDebug("default {Expression} is {Expr}, worth {Value}", expression, expr, declared?.Value ?? "NULL");
                 evaluated[(expression, type)] = declared;
             }
         }
         catch (Exception) when (translated.Count > 1)
         {
-            foreach (var (expression, type, _) in translated) Evaluate(conn, [(expression, type)]);
+            foreach (var one in translated) Answer(conn, [one]);
+        }
+        // One that reads data may have an answer by the time a row is inserted, so it is only the
+        // files' rows that go without.
+        catch (Exception e) when (translated[0].Calls is not null)
+        {
+            Unfilled(translated[0].Expression, e.Message.ReplaceLineEndings(" "));
         }
         catch (Exception e)
         {
             Ignored((translated[0].Expression, translated[0].Type), e);
         }
     }
+
+    void Unfilled(string expression, string reason) =>
+        logger.LogWarning("default {Expression} fills no row a file leaves it out of: {Reason}", expression, reason);
 
     void Ignored((string Expression, string Type) declared, Exception e)
     {
@@ -1330,10 +1453,13 @@ internal sealed class Catalog(Config config, WriteLayer write, DacpacSchema sche
     /// rather than guessed at: a literal of any other type would let the `COALESCE` around it widen
     /// the branch past what the catalog publishes, and `1.0` is a `DECIMAL` where the column is a
     /// `DOUBLE`.
+    ///
+    /// Never asked of text, which a function may have read out of a row: bare, it is run rather than
+    /// quoted.
     static string Literal(DuckDBConnection conn, string value, string type) =>
         literals.GetOrAdd((value, type), _ =>
         {
-            foreach (var candidate in (string[])[value, SqlText.Literal(value)])
+            foreach (var candidate in type is "VARCHAR" or "BLOB" ? (string[])[SqlText.Literal(value)] : [value, SqlText.Literal(value)])
                 try
                 {
                     using var command = conn.CreateCommand();
@@ -1574,7 +1700,7 @@ internal sealed class Catalog(Config config, WriteLayer write, DacpacSchema sche
         // again: rebuilding would throw away everything written since it was made. What the file
         // holds has to be what the catalog says it publishes, though -- a store made before a column
         // was declared would fail on every query naming that column, and nowhere near here.
-        if (Keeping && Held(table.Name) is { Type: AsTable } stored)
+        if (Stored(table.Name) is { } stored)
         {
             var declared = table.Columns.Select(c => c.Name);
             if (!stored.Columns.SequenceEqual(declared, StringComparer.OrdinalIgnoreCase))
@@ -1714,7 +1840,7 @@ internal sealed class Catalog(Config config, WriteLayer write, DacpacSchema sche
     /// defaults in DuckDB's own catalog -- which is what `Shapes` reads back out of it.
     static void Stamps(DuckDBConnection conn, Table table)
     {
-        foreach (var column in table.Columns.Where(c => c.Default is not null))
+        foreach (var column in table.Columns.Where(c => c.Default is { Late: false }))
             Exec(conn, $"ALTER TABLE {table.QualifiedName} ALTER COLUMN {SqlText.Quote(column.Name)} " +
                        $"SET DEFAULT {column.Default!.Expr}");
     }
@@ -1966,8 +2092,8 @@ internal sealed class Catalog(Config config, WriteLayer write, DacpacSchema sche
     /// these: it *is* the rows, and it is what a write goes to as well.
     public string? Inlined(string name) => Tables.GetValueOrDefault(name) is { } table ? Inlined(table) : null;
 
-    /// The same, for a table in hand rather than by name -- which is what a build asks, since a
-    /// table is published before it is put in `Tables`.
+    /// The same, for a table in hand rather than by name -- which is what a build asks, since
+    /// `Tables` holds the table as it was described until it is published.
     string? Inlined(Table table) =>
         config.Inline && !table.Materialized ? Merged(table, Promoted(table), Tombstoned(table)) : null;
 
@@ -2075,7 +2201,7 @@ internal sealed class Catalog(Config config, WriteLayer write, DacpacSchema sche
         return Wrap(table, writable, tombstones, layers, column =>
             writable
             || table.Layers.Any(l => l.Columns.Any(c => Same(c.Name, column.Name)))
-            || (defaults && column.Default is not null && table.Layers.Count > 0));
+            || (defaults && Filled(table, column) is not null && table.Layers.Count > 0));
     }
 
     /// The merge around a set of branches: what it publishes, what a tombstone hides, and which row

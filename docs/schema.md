@@ -22,7 +22,14 @@ write layer declaring the expression rather than the frozen value; nothing fills
 afterwards, so a row written with an explicit `NULL` stays null. `SUSER_SNAME()`, `USER_NAME()` and
 `ORIGINAL_LOGIN()` answer with the session's login name, or with the account duckpg runs as for a
 default. A default DuckDB cannot answer at all (`NEWSEQUENTIALID()` and friends) is dropped with a
-warning and the column keeps its `NULL`.
+warning and the column keeps its `NULL`. A default calling a declared function — `([dbo].[SiteNow]())`
+— is no different: the function is asked once, when the lake is built, over the rows the lake is about
+to publish, and answered again for each insert that leaves the column out. What it reads may have
+changed in between, so an insert follows the data as it stands and a row in a file keeps the answer
+it was given at the start. A function reading a column it is also the default of finds that column's
+gaps still `NULL` when it is asked for the files, and one reading a table filtered by a session
+variable is asked by no session. One that cannot be answered at the start is named in a warning and
+leaves the files' gaps `NULL`, and inserts are stamped all the same.
 
 **Ids per row.** A declared default is evaluated once when the lake is built, so a column no file
 carries holds the same value in every row — honest for `(getdate())`, where a row in a file cannot say

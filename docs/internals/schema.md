@@ -26,6 +26,22 @@ What a dacpac buys a lake is [schema.md](../schema.md); this is how it is read a
   insert into it is stamped by DuckDB; `Shapes` reads `column_default` back out for the two
   questions only the catalog can answer -- what an OUTPUT of such a column says, and what
   `ON DELETE SET DEFAULT` writes.
+- **A default calling a declared function is late: answered between describing the tables and
+  publishing them.** `ColumnDefault.Late`. The function is a macro and may read tables -- a site's
+  clock reads the site's zone -- so its value depends on the merges, and the merges carry its value.
+  `FromLayers` breaks the circle by describing every table first; `EvaluateLate` then makes the macros
+  those defaults call over `Standin`, each table's merge in place of its name as an inlined lake reads
+  it, asks once and drops them. Everything after is an ordinary default. Filling the gaps with an
+  UPDATE once the tables stood would have to find its own way into the baseline, or every filled row
+  is in the shutdown delta, and would take a NULL a previous run wrote for a gap.
+- **What a late default is worth is data, and that is where it stops being like the others.** Having
+  no answer at the start says nothing about the next insert, so it is dropped only when a function it
+  calls is not published (`Unpublished`) and otherwise just fills nothing. And `Literal` never tries
+  text bare, which would run a row's contents in every merge.
+- **DuckDB refuses a subquery in a column's `DEFAULT`**, macro or not, so a late default goes on
+  neither the write table nor `Stamps`. `Gateway.Generated` takes it with the identities, which is
+  also what makes an `OUTPUT` of it answerable, and a baked database has it in `Bake.Late` rather than
+  in DuckDB's catalog.
 - **An id a file does not carry can be per row, but only if it is derived.** `Catalog.Derived` is
   what `--derive-ids` turns on, and it replaces `ColumnDefault.Value` in the two places a read layer's
   gap is filled -- `Catalog.Value` for a layer branch and `Catalog.Over` for a `--cache` copy, both

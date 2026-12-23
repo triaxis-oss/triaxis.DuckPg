@@ -260,13 +260,14 @@ public class BakeTests
 
         // In a schema of its own rather than in `main`, which is in every session's search path:
         // nothing here is a client's to find.
-        Assert.Equal(["identity", "meta", "reference"], Rows(duck,
+        Assert.Equal(["identity", "late_default", "meta", "reference"], Rows(duck,
             $"SELECT table_name FROM information_schema.tables WHERE table_schema = '{Bake.Schema}' " +
             "ORDER BY table_name"));
 
-        Assert.Equal(["lake", "1"], Rows(duck, $"SELECT value FROM {Bake.Meta} ORDER BY key"));
+        Assert.Equal(["lake", Bake.Version], Rows(duck, $"SELECT value FROM {Bake.Meta} ORDER BY key"));
         Assert.Empty(Rows(duck, $"SELECT * FROM {Bake.Referenced}"));
         Assert.Empty(Rows(duck, $"SELECT * FROM {Bake.Identified}"));
+        Assert.Empty(Rows(duck, $"SELECT * FROM {Bake.Late}"));
     }
 
     /// A bake is done with the file when it returns, which takes the container closing the

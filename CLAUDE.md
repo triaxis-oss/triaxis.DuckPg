@@ -107,7 +107,8 @@ Each of these is the short form; the note behind it is where the argument is.
   and never written to, with the shutdown delta measured against it -- and it freezes the defaults a
   materialized lake freezes. `Config.Collapsed`, not `config.Materialize`, is what the catalog asks.
   [lake](docs/internals/lake.md#baking-a-database-and-serving-one)
-- **A declared default is a value in the read layers and an expression in the write layer.**
+- **A declared default is a value in the read layers and an expression in the write layer** -- and
+  one calling a declared function is stamped by the gateway, since DuckDB will not hold it.
   [schema](docs/internals/schema.md#defaults)
 - **The dialect is translated on the tree, never on the text**, and a statement the parser does not
   cover is refused with its position rather than passed through.

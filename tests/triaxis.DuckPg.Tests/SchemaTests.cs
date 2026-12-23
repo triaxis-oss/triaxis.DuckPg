@@ -277,6 +277,73 @@ public class SchemaTests
         Assert.Contains(lake.Logged, m => m.Contains("view calls skipped: it calls Bucketed, which is not published"));
     }
 
+    /// A default calling a function that could not be published is dropped by that name, rather than
+    /// failing every insert that leaves its column out.
+    [Fact]
+    public void ADefaultCallingAnUnpublishedFunctionIsDroppedByThatName()
+    {
+        using var lake = new TestLake()
+            .Json("base", "orders", """[{"order_id": 1, "amount": 5}]""")
+            .Stack("base")
+            .WriteTo("local");
+        Dacpac.Write(lake.At("schema", "test.dacpac"),
+            [Stamped with { Defaults = [("status", "([dbo].[Bucketed]((1)))")] }], [], [],
+            [new Dacpac.FunctionModel("Bucketed", ["value"], "int",
+                "BEGIN DECLARE @out INT = 0; IF @value > 10 SET @out = 1; RETURN @out END")]);
+        lake.Config.Dacpac = lake.At("schema", "test.dacpac");
+        lake.Start();
+
+        Assert.Contains(lake.Logged, m => m.Contains("it calls Bucketed, which is not published"));
+        Assert.Equal(1, lake.Execute("INSERT INTO lake.orders (order_id, amount) VALUES (2, 7)"));
+    }
+
+    static TestLake Regional(string region, [System.Runtime.CompilerServices.CallerMemberName] string name = "")
+    {
+        var lake = new TestLake(name)
+            .Json("base", "allowed", $$"""[{"id": 1, "region": "{{region}}"}]""")
+            .Json("base", "settings", $$"""[{"id": 1, "region": "{{region}}"}]""")
+            .Json("base", "orders", """[{"order_id": 1}]""")
+            .Json("over", "orders", """[{"order_id": 2}]""")
+            .Stack("base", "over")
+            .WriteTo("local");
+        Dacpac.Write(lake.At("schema", "test.dacpac"),
+            [new("allowed", [("id", "int"), ("region", "nvarchar")], ["id"]),
+             new("settings", [("id", "int"), ("region", "nvarchar")], ["id"]),
+             new("orders", [("order_id", "int"), ("region", "nvarchar")], ["order_id"],
+                 Defaults: [("region", "([dbo].[Region]())")])],
+            [], [], [new Dacpac.FunctionModel("Region", [], "nvarchar",
+                "BEGIN RETURN (SELECT TOP (1) region FROM dbo.settings ORDER BY id) END")]);
+        lake.Config.Dacpac = lake.At("schema", "test.dacpac");
+        return lake;
+    }
+
+    /// A function's answer is data somebody wrote into a row, so it is a value however much it looks
+    /// like an expression.
+    [Theory]
+    [InlineData("user")]
+    [InlineData("upper('x')")]
+    [InlineData("(SELECT upper('x'))")]
+    public void WhatAFunctionReadIsNeverRun(string region)
+    {
+        using var lake = Regional(region, $"{nameof(WhatAFunctionReadIsNeverRun)}{region.Length}").Start();
+
+        Assert.Equal([region, region], lake.Query("SELECT region FROM lake.orders ORDER BY order_id"));
+    }
+
+    /// The filter names a table by the name it is published under, which nothing is yet when the
+    /// files' rows are filled -- but everything is when a row is inserted.
+    [Fact]
+    public void AFunctionReadingAFilteredTableStillStampsAnInsert()
+    {
+        using var lake = Regional("EU");
+        lake.Config.Tables["settings"] = new TableConfig { Filter = "region IN (SELECT region FROM lake.allowed)" };
+        lake.Start();
+
+        Assert.Contains(lake.Logged, m => m.Contains("fills no row a file leaves it out of"));
+        lake.Execute("INSERT INTO lake.orders (order_id) VALUES (3)");
+        Assert.Equal(["EU"], lake.Query("SELECT region FROM lake.orders WHERE order_id = 3"));
+    }
+
     /// DacFx keeps a function's comments in the body it stores, on either side of the `RETURN`.
     [Fact]
     public void AFunctionBodyMayCarryComments()

@@ -104,13 +104,13 @@ sealed class Bake(Config config, Catalog catalog, DuckDBConnection duck, IDuckDb
     /// The part of a lake DuckDB has nowhere to hold. Columns, keys, uniques, defaults, sequences,
     /// views and macros are all in its own catalog by the time the tables are built, and a copy of
     /// the file carries them. A declared reference and its ON DELETE are duckpg's own rules, checked
-    /// in .NET over the merged view, and an identity is a column the declaring schema said the store
-    /// fills in -- neither is anything DuckDB would recognise, so both are written down.
+    /// in .NET over the merged view, an identity is a column the declaring schema said the store fills
+    /// in, and a late default is one DuckDB will not take -- so each is written down.
     void Declare()
     {
         Exec($"CREATE SCHEMA IF NOT EXISTS {Schema}");
         Exec($"CREATE OR REPLACE TABLE {Meta} (key VARCHAR PRIMARY KEY, value VARCHAR)");
-        Exec($"INSERT INTO {Meta} VALUES ('version', '1'), ('schema', {SqlText.Literal(config.Schema)})");
+        Exec($"INSERT INTO {Meta} VALUES ('version', '{Version}'), ('schema', {SqlText.Literal(config.Schema)})");
 
         Exec($"CREATE OR REPLACE TABLE {Referenced} (name VARCHAR, \"table\" VARCHAR, columns VARCHAR[], " +
              "parent VARCHAR, parent_columns VARCHAR[], on_delete VARCHAR)");
@@ -125,6 +125,12 @@ sealed class Bake(Config config, Catalog catalog, DuckDBConnection duck, IDuckDb
             foreach (var column in table.Columns.Where(c => c.Identity))
                 Exec($"INSERT INTO {Identified} VALUES ({SqlText.Literal(table.Name)}, " +
                      $"{SqlText.Literal(column.Name)})");
+
+        Exec($"CREATE OR REPLACE TABLE {Late} (\"table\" VARCHAR, \"column\" VARCHAR, expression VARCHAR)");
+        foreach (var table in catalog.Tables.Values)
+            foreach (var column in table.Columns.Where(c => c.Default is { Late: true }))
+                Exec($"INSERT INTO {Late} VALUES ({SqlText.Literal(table.Name)}, " +
+                     $"{SqlText.Literal(column.Name)}, {SqlText.Literal(column.Default!.Expr)})");
     }
 
     /// A schema of duckpg's own, like `wr`, `layer` and `base` -- not the unqualified `main` the
@@ -137,6 +143,10 @@ sealed class Bake(Config config, Catalog catalog, DuckDBConnection duck, IDuckDb
     public const string Meta = $"{Schema}.meta";
     public const string Referenced = $"{Schema}.reference";
     public const string Identified = $"{Schema}.identity";
+    public const string Late = $"{Schema}.late_default";
+
+    /// Bumped whenever the tables above change shape, since a run refuses any version but its own.
+    public const string Version = "2";
 
     static string List(string[] values) =>
         $"[{string.Join(", ", values.Select(SqlText.Literal))}]";
