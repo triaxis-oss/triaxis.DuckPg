@@ -343,7 +343,8 @@ What a dacpac buys a lake is [schema.md](../schema.md); this is how it is read a
   an unpublished one keeps the name it was written with, which is the better error. DuckDB binds a
   macro when it is *created*, not when it is called, so one calling another must be made second --
   hence the pass that stops when it makes no progress. A body that is not one `RETURN` is refused
-  and logged, because half-translating a procedure is worse than not having it.
+  and logged, because half-translating a procedure is worse than not having it. `Catalog.Returned`
+  finds that `RETURN` in tokens, since DacFx keeps the body's comments.
 - **A file is read once for the process, whichever lake asks.** A real model is several MB of XML:
   35 to 85 ms of `XDocument` a start, and ~35 MB allocated for it -- 8 gen2 collections over 30
   lakes in one process, ~20 ms a lake of pause landing wherever the allocator happened to be. A

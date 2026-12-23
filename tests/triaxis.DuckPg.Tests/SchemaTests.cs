@@ -277,6 +277,22 @@ public class SchemaTests
         Assert.Contains(lake.Logged, m => m.Contains("view calls skipped: it calls Bucketed, which is not published"));
     }
 
+    /// DacFx keeps a function's comments in the body it stores, on either side of the `RETURN`.
+    [Fact]
+    public void AFunctionBodyMayCarryComments()
+    {
+        using var lake = new TestLake()
+            .Json("base", "orders", """[{"order_id": 1, "amount": 5, "status": "sent"}]""")
+            .Stack("base");
+        Dacpac.Write(lake.At("schema", "test.dacpac"), [Stamped], [], [],
+            [new Dacpac.FunctionModel("Answer", [], "int",
+                "BEGIN\n    -- the answer\n    RETURN 42; /* and nothing else */\nEND")]);
+        lake.Config.Dacpac = lake.At("schema", "test.dacpac");
+        lake.Start();
+
+        Assert.Equal(["42"], lake.Query("""SELECT lake."Answer"()"""));
+    }
+
     [Fact]
     public void ASingleDacpacInALayerIsFoundOnItsOwn()
     {
