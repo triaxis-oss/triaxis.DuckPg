@@ -671,6 +671,7 @@ sealed class TSqlParser
         UnaryExpr unary => [unary.Operand],
         BinaryExpr binary => [binary.Left, binary.Right],
         CastExpr cast => [cast.Value],
+        AtTimeZoneExpr zoned => [zoned.Value, zoned.Zone],
         ConvertExpr convert => convert.Style is null ? [convert.Value] : [convert.Value, convert.Style],
         IsNullExpr isNull => [isNull.Value],
         BetweenExpr between => [between.Value, between.Low, between.High],
@@ -1226,7 +1227,14 @@ sealed class TSqlParser
         foreach (var op in (string[])["-", "+", "~"])
             if (AcceptOperator(op))
                 return new UnaryExpr(op, Unary());
-        return Primary();
+
+        var value = Primary();
+        while (Peek.Is("at") && Ahead(1).Is("time") && Ahead(2).Is("zone"))
+        {
+            pos += 3;
+            value = new AtTimeZoneExpr(value, Primary());
+        }
+        return value;
     }
 
     Expr Primary()

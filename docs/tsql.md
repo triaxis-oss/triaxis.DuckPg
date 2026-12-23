@@ -62,6 +62,7 @@ nothing and is left alone — DuckDB's error is better than a cast nobody can ju
 | `CONVERT(varchar, d, 120)` and the other styles | the date format the style names, applied in .NET |
 | `pwdencrypt`, `pwdcompare` | SQL Server's own hash: version, salt, SHA-512 over UTF-16 |
 | `OBJECT_ID('dbo.orders')`, `OBJECT_ID(@name, 'U')` | the id of the table, view or function the lake publishes under that name, or null |
+| `d AT TIME ZONE 'Central Europe Standard Time'`, `… AT TIME ZONE z.name` | `timezone(…)`, with the Windows zone name mapped to its IANA one |
 
 `CONVERT` styles and the password hashes are answered in .NET rather than rewritten into DuckDB
 expressions, because their meaning is .NET's: the styles are the date formats `DateTime.ToString`
@@ -74,6 +75,15 @@ a managed call per row.
 in microseconds — so a hundred nanoseconds is the one digit that does not survive. And
 `DATETIMEOFFSETFROMPARTS` builds the instant its offset names rather than a value carrying that
 offset, because `datetimeoffset` is a `TIMESTAMPTZ` here and a `TIMESTAMPTZ` is the instant.
+
+`AT TIME ZONE` gives a `datetime` or `datetime2` the zone's offset, which makes it a
+`datetimeoffset`, and moves a `datetimeoffset` into the zone; chained, as in
+`SYSUTCDATETIME() AT TIME ZONE 'UTC' AT TIME ZONE z.name`, it converts. The zone is any
+expression, a column included, and is named as SQL Server names it -- by the Windows id
+`sys.time_zone_info` lists -- or by an IANA name, which passes through. A `datetimeoffset` is the
+instant here, so the zone it was moved to is kept only where the tree still shows it: a `CAST` or
+`CONVERT` straight off `AT TIME ZONE` to `datetime`, `date` or `time` reads the wall clock in that
+zone, as SQL Server does, and a `datetimeoffset` read back by the client is the instant alone.
 
 `OBJECT_ID` answers from the lake's own catalog, while the statement runs, since the name is most
 often a parameter. A table is `U`, a view `V` and a declared function `FN`, and any schema in the name

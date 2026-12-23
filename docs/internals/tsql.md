@@ -10,6 +10,18 @@ The dialect as a client meets it is [tsql.md](../tsql.md); this is how the parse
   standing exception is not a dialect fix at all: SqlClient 7's bulk-copy probe is a procedural
   batch no statement subset should learn, so `TdsSession.Probe` answers it by fingerprint before
   the parser ever sees it — [wire](wire.md#bulk-load) holds that argument.
+- **`AT TIME ZONE` keeps its zone in the tree until a cast needs it.** A `datetimeoffset` is a
+  TIMESTAMPTZ, which is the instant and no offset, so moving one into a zone changes nothing DuckDB
+  can hold -- and the wall clock that `CAST(… AS datetime)` reads off it in SQL Server is gone by the
+  time the cast runs. So `TSqlWriter.Cast` looks through to an `AT TIME ZONE` under it and asks
+  `timezone(zone, instant)` for that clock; anywhere else the value is the instant. Which input has
+  an offset is decided from the tree (`TSqlWriter.Offset`): ICU's `timezone` attaches a zone to a
+  TIMESTAMP and reads one off a TIMESTAMPTZ, so the wrong guess is a different type, not an error.
+- **The Windows zone names are a table in the source.** SQL Server takes Windows ids, ICU takes
+  IANA ones, and the zone is a runtime value -- most often a column -- so the mapping has to be SQL:
+  `duckpg_zone`, one `MAP` in `TimeZones.Macro`, created with the shims. .NET converts only through
+  ICU, which `InvariantGlobalization` leaves out of the tool, so the table is the territory `001` rows
+  of CLDR's `common/supplemental/windowsZones.xml`; regenerate it from there when CLDR moves.
 - **A statement the parser does not cover is refused**, with the position. Passing unknown text
   through to DuckDB moves the failure somewhere harder to read.
 - **A join's right operand is a join tree, not a table.** `a LEFT JOIN b JOIN c ON … ON …` nests, and

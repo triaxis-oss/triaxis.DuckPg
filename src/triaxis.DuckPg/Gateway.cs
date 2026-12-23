@@ -1499,7 +1499,7 @@ static class Shims
             SELECT oid AS rngtypid, oid AS rngsubtype, oid AS rngmultitypid, oid AS rngcollation,
                    oid AS rngsubopc, oid AS rngcanonical, oid AS rngsubdiff
             FROM pg_catalog.pg_type WHERE false;
-        """;
+        """ + TimeZones.Macro;
 
     /// psql qualifies operators and collations too; DuckDB's parser accepts neither form.
     static readonly System.Text.RegularExpressions.Regex Operator = new(@"OPERATOR\s*\(\s*pg_catalog\.(.+?)\s*\)",
